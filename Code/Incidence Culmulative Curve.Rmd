@@ -1,0 +1,193 @@
+#1.包准备
+```{r}
+library(randomForestSRC)
+library(survminer)
+library(survival)
+```
+
+#2.数据准备
+```{r}
+seed<-712
+rf_nodesize<-5
+df$ID<-as.factor(df$ID)
+
+# 设置随机种子
+set.seed(712)
+
+# 确保数据列的数据类型正确
+df$OS <- as.integer(df$OS)
+df$Age <- as.numeric(df$Age)
+
+# 计算数据框的总行数
+total_rows <- nrow(df)
+
+# 随机划分训练集和验证集
+train_index <- sample(1:total_rows, size = floor(0.7 * total_rows))  # 70% 用作训练集
+test_index <- setdiff(1:total_rows, train_index)  # 剩下的30%作为验证集
+
+# 创建训练集和验证集数据框
+trainset <- df[train_index, ]  # 提取训练集
+testset <- df[test_index, ]    # 提取验证集
+
+# 数据标准化
+mm <- list(trainset = trainset, testset = testset)
+
+
+# TCGA作为训练集
+est_data <- mm$trainset
+val_data_list <- mm
+pre_var <- colnames(est_data)[-c(1:3)]
+est_dd <- est_data[, c('OS.time', 'OS', pre_var)]
+val_dd_list <- lapply(val_data_list, function(x) { x[, c('OS.time', 'OS', pre_var)] })
+
+set.seed(seed)
+# 假设数据框 df 包含 OS.time 和 OS 两个变量，以及其他可能的预测变量
+# 使用RSF模型进行拟合
+```
+
+#3.风险评分提取
+```{r}
+rsf_model <- rfsrc(Surv(OS.time, OS)~., data = df, 
+                         ntree = 1000, nodesize = 5,  #该值建议多调整
+                         splitrule = 'logrank', 
+                         importance = T, 
+                         proximity = T, 
+                         forest = T, 
+                         seed = seed)
+
+
+
+
+# 提取风险评分
+df$risk_score <- predict(rsf_model)$predicted
+
+# 基于中位数分组
+median_risk <- median(df$risk_score)
+df$risk_group <- ifelse(df$risk_score >= median_risk, "High Risk", "Low Risk")
+
+# 创建生存对象
+surv_obj <- Surv(df$OS.time, df$OS)
+```
+
+#4. 绘制全体数据集生存曲线
+```{r}
+fit <- survfit(surv_obj ~ risk_group, data = df)
+
+# 生存曲线 + 累积事件曲线
+p1<-ggsurvplot(
+  fit, 
+  data = df, 
+  risk.table = TRUE,          # 添加风险表
+  conf.int = TRUE,            # 添加置信区间
+  ggtheme = theme_minimal(),  # 美化主题
+  pval = TRUE,                # 显示 p 值
+  surv.median.line = "hv",    # 显示中位生存时间线
+  fun = "event",               # 绘制累积事件曲线
+ 
+)
+
+p1 <- ggsurvplot(
+  fit, 
+  data = df, 
+  risk.table = TRUE, 
+  conf.int = TRUE, 
+  ggtheme = theme_minimal(), 
+  pval = TRUE, 
+  surv.median.line = "hv", 
+  fun = "event", 
+  palette = c("#A62929", "#316AC5")  # 使用Hex代码
+)
+
+
+
+p1
+```
+
+#5.训练集绘图（重写数据）
+```{r}
+# 安装并加载必要的包
+
+df$risk_score<-NULL
+df$risk_group <-NULL
+
+# 使用RSF模型进行拟合
+rsf_model <- rfsrc(Surv(OS.time, OS) ~ ., data = trainset, 
+                   ntree = 1000, nodesize = rf_nodesize,
+                   splitrule = 'logrank', 
+                   importance = TRUE, 
+                   proximity = TRUE, 
+                   forest = TRUE, 
+                   seed = seed)
+
+# 提取风险评分
+trainset$risk_score <- predict(rsf_model)$predicted
+
+# 基于中位数分组
+median_risk <- median(trainset$risk_score)
+trainset$risk_group <- ifelse(trainset$risk_score >= median_risk, "High Risk", "Low Risk")
+
+# 创建训练集的生存对象
+surv_obj_train <- Surv(trainset$OS.time, trainset$OS)
+
+# 绘制训练集的生存曲线
+fit_train <- survfit(surv_obj_train ~ risk_group, data = trainset)
+
+# 生存曲线 + 累积事件曲线
+p_train <- ggsurvplot(
+  fit_train, 
+  data = trainset, 
+  risk.table = TRUE,          
+  conf.int = TRUE,            
+  ggtheme = theme_minimal(),  
+  pval = TRUE,                
+  surv.median.line = "hv",    
+  fun = "event",palette = c("#A62929", "#316AC5")
+)
+
+p_train
+```
+
+#6.验证集绘图
+```{r}
+trainset$risk_score<-NULL
+trainset$risk_group <-NULL
+
+# 使用RSF模型进行拟合
+rsf_model <- rfsrc(Surv(OS.time, OS) ~ ., data = trainset, 
+                   ntree = 1000, nodesize = rf_nodesize,
+                   splitrule = 'logrank', 
+                   importance = TRUE, 
+                   proximity = TRUE, 
+                   forest = TRUE, 
+                   seed = seed)
+
+
+# 创建验证集的生存对象
+surv_obj_test <- Surv(testset$OS.time, testset$OS)
+
+# 使用训练集的风险分组为验证集分组
+testset$risk_score <- predict(rsf_model, newdata = testset)$predicted
+testset$risk_group <- ifelse(testset$risk_score >= median_risk, "High Risk", "Low Risk")
+
+# 绘制验证集的生存曲线
+fit_test <- survfit(surv_obj_test ~ risk_group, data = testset)
+
+# 生存曲线 + 累积事件曲线
+p_test <- ggsurvplot(
+  fit_test, 
+  data = testset, 
+  risk.table = TRUE,          
+  conf.int = TRUE,            
+  ggtheme = theme_minimal(),  
+  pval = TRUE,                
+  surv.median.line = "hv",    
+  fun = "event", palette = c("#A62929", "#316AC5")
+)
+
+# 输出绘图
+print(p_test)  # 输出验证集生存曲线
+
+```
+
+p<-p1+p_train+p_test
+

@@ -1,0 +1,160 @@
+# 0.Readme
+输入数据框：df
+输入形式：第一列ID 第二列生存状态OS 第三列生存时间OS.time 其余都是相关指标
+
+
+# 1.相关包加载
+
+```{r}
+library(survival)
+library(survminer)
+library(forestplot)
+library(dplyr)
+```
+
+# 2.批量单因素Cox回归分析(输出数据框：包含HR和P)
+```{r}
+#!!!这里要替换成需要的列
+can <- colnames(df)[4:37]
+
+can
+# 分别对每一个变量，构建生存分析的公式
+uni_sur <- sapply(can, function(x) as.formula(paste('Surv(OS.time, OS) ~', paste0("`", x, "`"))))
+
+uni_sur
+
+
+# 循环对每个特征做单因素Cox回归分析
+uni_cox <- lapply(uni_sur, function(x){coxph(x, data = df)})
+
+# 提取风险比(HR), 95%置信区间, P值
+# 创建一个列表 uni_results，用于存储每个生存分析模型的结果
+uni_results <- lapply(uni_cox, function(x) {
+  # 从每个模型的摘要中提取相关信息
+  x <- summary(x)
+  
+  # 获取Wald检验的p值并截断为两位小数
+  p.value <- signif(x$wald["pvalue"], digits = 2)
+  
+  # 获取模型系数的估计值（通常表示风险比HR）并截断为两位小数
+  HR <- signif(x$coef[2], digits = 2)
+  
+  # 获取HR的95%置信区间的下界和上界并截断为两位小数
+  HR.confint.lower <- signif(x$conf.int[,"lower .95"], digits = 2)
+  HR.confint.upper <- signif(x$conf.int[,"upper .95"], digits = 2)
+  
+  # 构建HR和其95%置信区间的字符串表示
+  HR <- paste0(HR, " (", HR.confint.lower, "-", HR.confint.upper, ")")
+  
+  # 创建一个包含p值和HR（以及其95%置信区间）的结果向量
+  res <- c(p.value, HR)
+  
+  # 设置结果向量的名称，便于后续引用
+  names(res) <- c("p.value", "HR (95% CI)")
+  
+  # 返回结果向量
+  return(res)
+})
+
+# 转换为数据框并转置
+res_uni_cox <- as.data.frame(t(as.data.frame(uni_results, check.names = FALSE)))
+res_uni_cox
+
+```
+# 3.简易版Forest Plot(单因素cox回归)绘制
+```{r}
+HR_data <- res_uni_cox
+HR_data$Variable <- rownames(HR_data)
+
+# 提取数值部分
+HR_data$HR <- as.numeric(sub(" .*", "", HR_data$`HR (95% CI)`))
+HR_data$Lower <- as.numeric(sub(".*\\((.*)-.*\\)", "\\1", HR_data$`HR (95% CI)`))
+HR_data$Upper <- as.numeric(sub(".*-(.*)\\)", "\\1", HR_data$`HR (95% CI)`))
+
+# 创建带有p值、HR和变量名的文本标签
+tabletext <- cbind(HR_data$Variable, HR_data$`HR (95% CI)`, HR_data$p.value)  # 数据行
+
+
+# 绘制森林图
+forestplot(labeltext = tabletext,
+           mean = HR_data$HR,
+           lower = HR_data$Lower,
+           upper = HR_data$Upper,
+           xlab = "Hazard Ratio",
+           is.summary = c(TRUE, rep(FALSE, nrow(HR_data))),
+           txt_gp = fpTxtGp(label = gpar(fontsize = 12),
+                            ticks = gpar(fontsize = 10),
+                            xlab = gpar(fontsize = 12)),
+           boxsize = 0.3,  # 控制点的大小
+           col = fpColors(box = "blue", lines = "black", summary = "black"))
+```
+           
+# 4.多因素Cox回归分析
+```{r}
+# 构建多因素Cox回归模型，包含所有特征(记得改)
+# 去掉ID列
+# 假设你的数据框是 df
+
+# 去掉ID列（如果存在）
+df_clean <- df[, !(names(df) %in% "ID")]
+
+# 替换列名里的特殊字符，使它们在公式里能正确识别
+names(df_clean) <- gsub("-", "_", names(df_clean))
+names(df_clean) <- gsub("/", "_", names(df_clean))
+names(df_clean) <- gsub("\\(", "", names(df_clean))
+names(df_clean) <- gsub("\\)", "", names(df_clean))
+
+# 确认替换后的列名
+print(names(df_clean))
+
+all_vars <- names(df_clean)
+vars <- setdiff(all_vars, c("OS.time", "OS"))
+formula_str <- paste("Surv(OS.time, OS) ~", paste(vars, collapse = " + "))
+formula <- as.formula(formula_str)
+mul_cox <- coxph(formula, data = df_clean)
+
+# 查看模型摘要
+summary(mul_cox)
+
+
+# 提取结果
+x <- summary(mul_cox)
+pvalue <- signif(x$coefficients[, "Pr(>|z|)"], 2)
+HR <- signif(x$conf.int[, "exp(coef)"], 2)
+low <- signif(x$conf.int[, "lower .95"], 2)
+high <- signif(x$conf.int[, "upper .95"], 2)
+
+HR_CI <- paste0(HR, " (", low, "-", high, ")")
+
+res_mul_cox <- data.frame(p.value = pvalue, HR = HR_CI, stringsAsFactors = FALSE)
+res_mul_cox
+
+```
+
+
+# 5.多因素ggplot的Forest Plot（基于特定包）
+```{r}
+# 绘制森林图
+ ggforest(model = mul_cox, 
+ data = df, 
+                      cpositions = c(0.01, 0.1, 0.3),
+                       refLabel = "Ref", 
+                      fontsize = 0.7, 
+                      noDigits = 2, 
+                     main = "Hazard Ratio")
+
+
+
+HR_data <- res_mul_cox
+HR_data$Variable <- rownames(HR_data)
+
+# 提取数值部分
+HR_data$HR <- as.numeric(sub(" .*", "", HR_data$`HR`))
+HR_data$Lower <- as.numeric(sub(".*\\((.*)-.*\\)", "\\1", HR_data$`HR`))
+HR_data$Upper <- as.numeric(sub(".*-(.*)\\)", "\\1", HR_data$`HR`))
+
+```
+
+
+
+

@@ -1,0 +1,73 @@
+```{r}
+df <- read_excel("C:/Users/86151/Desktop/ML/df.xlsx")
+df$OS.time<-as.numeric(df$OS.time)
+df<-as.data.frame(df)
+df$OS.time <- floor(df$OS.time)  # 向下取整
+seed<-1
+rf_nodesize<-5
+df$ID<-as.factor(df$ID)
+
+# 设置随机种子
+set.seed(1)
+
+# 确保数据列的数据类型正确
+df$OS <- as.integer(df$OS)
+df$Age <- as.numeric(df$Age)
+
+# 计算数据框的总行数
+total_rows <- nrow(df)
+
+# 随机划分训练集和验证集
+train_index <- sample(1:total_rows, size = floor(0.7 * total_rows))  # 70% 用作训练集
+test_index <- setdiff(1:total_rows, train_index)  # 剩下的30%作为验证集
+
+# 创建训练集和验证集数据框
+trainset <- df[train_index, ]  # 提取训练集
+testset <- df[test_index, ]    # 提取验证集
+
+# 数据标准化
+mm <- list(trainset = trainset, testset = testset)
+
+
+# TCGA作为训练集
+est_data <- mm$trainset
+val_data_list <- mm
+pre_var <- colnames(est_data)[-c(1:3)]
+est_dd <- est_data[, c('OS.time', 'OS', pre_var)]
+val_dd_list <- lapply(val_data_list, function(x) { x[, c('OS.time', 'OS', pre_var)] })
+
+df$gender<-NULL
+set.seed(seed)
+```
+
+```{r}
+Time<-5
+dataset<-testset
+pdf_path <- "C:/Users/86151/Desktop/ML/Plot/DCA/5_Test.pdf"
+```
+
+```{r}
+f1 <- cph(formula = Surv(OS.time, OS) ~ Gender + Smoking_Status + Pack_Year  + PT + Height + Weight + FEV1_Real + FEV1_Pre + `FEV1%_Pre` + Age,
+          data = dataset, x = TRUE, y = TRUE, surv = TRUE, time.inc = Time)
+
+# 计算1年的概率
+dataset$prob1 <- c(1-(summary(survfit(f1, newdata=dataset), times=Time)$surv))
+
+# 我们分2步，先获取数据，再用ggplot2画图
+x1 <- dcurves::dca(Surv(OS.time, OS) ~ prob1,
+                   data = dataset,
+                   time = Time
+)%>% 
+  dcurves::as_tibble()
+
+p1<-ggplot(x1, aes(x=threshold, y=net_benefit,color=variable))+
+  stat_smooth(method = "loess", se = FALSE, formula = "y ~ x", span = 0.2) +
+  coord_cartesian(ylim = c(-0.03, 0.6)) +
+  scale_x_continuous(labels = scales::label_percent(accuracy = 1)) +
+  labs(x = "Threshold Probability", y = "Net Benefit", color = "") +
+  theme_bw()
+
+p1
+# 保存为PDF到指定路径
+ggsave(pdf_path, plot = p1, width = 5.55, height = 4.55, device = "pdf")
+```
